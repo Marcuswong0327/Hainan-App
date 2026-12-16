@@ -9,6 +9,7 @@
     "build": "npm run build --prefix frontend",
     "preview": "npm run preview --prefix frontend",
     "lint": "npm run lint --prefix frontend",
+    "typecheck": "npm run typecheck --prefix frontend",
     "install:frontend": "npm install --prefix frontend",
     "sync:functions": "node scripts/sync-functions.js",
     "db:push": "npm run sync:functions && cd database && supabase db push",
