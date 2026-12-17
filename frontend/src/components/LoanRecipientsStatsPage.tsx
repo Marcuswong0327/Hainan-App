@@ -3,12 +3,20 @@ import { Button } from '../ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../ui/card';
 import { Label } from '../ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
-import { ArrowLeft, BarChart3, Building2, Copy, PieChart, Users, Wallet } from 'lucide-react';
+import { ArrowLeft, BarChart3, Building2, Calendar, Copy, PieChart, Users, Wallet } from 'lucide-react';
 import type { LoanRecipient } from '../types/studyLoan';
+import { escapeTsvCell } from '../lib/loanPaymentsApi';
+import { LoanMonthlySummarySection } from './LoanMonthlySummarySection';
+
+export type AnalyticsViewMode = 'overall' | 'monthly';
 
 interface LoanRecipientsStatsPageProps {
   recipients: LoanRecipient[];
   onBack: () => void;
+  onOpenRecipientPayments?: (recipient: LoanRecipient) => void;
+  initialMode?: AnalyticsViewMode;
+  onModeChange?: (mode: AnalyticsViewMode) => void;
+  refreshKey?: number;
 }
 
 type AssocBreakdown = {
@@ -86,13 +94,13 @@ function buildStudentListTsv(rows: LoanRecipient[], associationLabel: string) {
     header.join('\t'),
     ...rows.map((r) =>
       [
-        (r.association || '').trim() || '—',
-        r.full_name_en,
-        r.full_name_zh?.trim() || '—',
-        r.email,
-        r.phone_number,
-        r.university,
-        r.status,
+        escapeTsvCell(r.association),
+        escapeTsvCell(r.full_name_en),
+        escapeTsvCell(r.full_name_zh),
+        escapeTsvCell(r.email),
+        escapeTsvCell(r.phone_number),
+        escapeTsvCell(r.university),
+        escapeTsvCell(r.status),
         String(r.loan_amount),
         String(r.total_paid),
         String(rowRemaining(r)),
@@ -153,8 +161,21 @@ function AssociationLoanBars({ rows }: { rows: AssocBreakdown[] }) {
   );
 }
 
-export function LoanRecipientsStatsPage({ recipients, onBack }: LoanRecipientsStatsPageProps) {
+export function LoanRecipientsStatsPage({
+  recipients,
+  onBack,
+  onOpenRecipientPayments,
+  initialMode = 'overall',
+  onModeChange,
+  refreshKey = 0,
+}: LoanRecipientsStatsPageProps) {
   const [associationFilter, setAssociationFilter] = useState<string>('all');
+  const [viewMode, setViewMode] = useState<AnalyticsViewMode>(initialMode);
+
+  const handleModeSelect = (nextMode: AnalyticsViewMode) => {
+    setViewMode(nextMode);
+    onModeChange?.(nextMode);
+  };
 
   const associationNames = useMemo(() => {
     const s = new Set<string>();
@@ -218,6 +239,36 @@ export function LoanRecipientsStatsPage({ recipients, onBack }: LoanRecipientsSt
       </header>
 
       <main className="max-w-6xl mx-auto px-4 py-8 space-y-8">
+        {/* View Mode Switcher: Overall vs Monthly summary */}
+        <div className="flex flex-wrap items-center gap-3">
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={() => handleModeSelect('overall')}
+            className={`h-auto rounded-full px-5 py-2 text-sm font-medium transition-all ${
+              viewMode === 'overall'
+                ? 'border-2 border-slate-900 bg-white text-slate-900 shadow-sm hover:bg-white'
+                : 'border border-slate-200 bg-white/60 text-slate-600 hover:bg-white hover:text-slate-900'
+            }`}
+          >
+            <PieChart className="w-4 h-4 mr-2" />
+            Overall
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={() => handleModeSelect('monthly')}
+            className={`h-auto rounded-full px-5 py-2 text-sm font-medium transition-all ${
+              viewMode === 'monthly'
+                ? 'border-2 border-slate-900 bg-white text-slate-900 shadow-sm hover:bg-white'
+                : 'border border-slate-200 bg-white/60 text-slate-600 hover:bg-white hover:text-slate-900'
+            }`}
+          >
+            <Calendar className="w-4 h-4 mr-2" />
+            Monthly summary
+          </Button>
+        </div>
+
         {/* Filter */}
         <Card className="border-slate-200/80 shadow-sm">
           <CardContent className="pt-6 flex flex-col sm:flex-row sm:items-end gap-4">
@@ -227,7 +278,7 @@ export function LoanRecipientsStatsPage({ recipients, onBack }: LoanRecipientsSt
                 <SelectTrigger id="assoc-filter" className="bg-white">
                   <SelectValue placeholder="Choose association" />
                 </SelectTrigger>
-                <SelectContent>
+                <SelectContent position="popper" className="max-h-[min(24rem,70vh)]">
                   <SelectItem value="all">All associations</SelectItem>
                   {associationNames.map((name) => (
                     <SelectItem key={name} value={name}>
@@ -250,7 +301,15 @@ export function LoanRecipientsStatsPage({ recipients, onBack }: LoanRecipientsSt
           </CardContent>
         </Card>
 
-        {filtered.length === 0 ? (
+        {viewMode === 'monthly' ? (
+          <LoanMonthlySummarySection
+            recipients={recipients}
+            associationFilter={associationFilter}
+            onSelectAssociation={setAssociationFilter}
+            onOpenRecipientPayments={onOpenRecipientPayments}
+            refreshKey={refreshKey}
+          />
+        ) : filtered.length === 0 ? (
           <Card>
             <CardContent className="py-16 text-center text-slate-500">
               No recipients match this filter.

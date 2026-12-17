@@ -196,18 +196,26 @@ CREATE POLICY "Allow insert guarantors" ON public.guarantors FOR INSERT WITH CHE
 CREATE POLICY "Allow update guarantors" ON public.guarantors FOR UPDATE USING (true);
 CREATE POLICY "Allow delete guarantors" ON public.guarantors FOR DELETE USING (true);
 
--- Repayment rows (unchanged)
+-- Repayment rows (run migration 20250402140000_recipient_chinese_name_payment_date.sql
+-- and 20261217100000_loan_analytics_billing_rpcs_and_indexes.sql for payment_date,
+-- idempotency_key, updated_at, composite/partial indexes, and atomic payment/analytics RPCs)
 CREATE TABLE IF NOT EXISTS study_loan_payments (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   recipient_id UUID NOT NULL REFERENCES study_loan_recipients(id) ON DELETE CASCADE,
   amount INTEGER NOT NULL,
+  payment_date DATE,
   paid_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   payment_month INTEGER,
   receipt_path TEXT,
-  notes TEXT
+  notes TEXT,
+  idempotency_key TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_study_loan_payments_recipient ON study_loan_payments (recipient_id);
+CREATE INDEX IF NOT EXISTS idx_study_loan_payments_dated_recipient ON study_loan_payments (payment_date, recipient_id) WHERE payment_date IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_study_loan_payments_recipient_date ON study_loan_payments (recipient_id, payment_date DESC NULLS LAST, paid_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_study_loan_payments_idempotency_key ON study_loan_payments (idempotency_key) WHERE idempotency_key IS NOT NULL;
 ```
 
 4. Confirm the query runs without errors. The table `study_loan_applications` is now ready. If you added the optional `total_paid` and `payments_made` columns, applicants can record repayments from their status page.

@@ -380,3 +380,72 @@ export type GuarantorInsert = Omit<GuarantorRow, 'id' | 'created_at' | 'updated_
 export type LoanRecipientCore = Omit<LoanRecipient, 'guarantor'>;
 
 export const MONTHLY_PAYMENTS = 20;
+
+export interface LoanPaymentRow {
+  id: string;
+  recipient_id: string;
+  amount: number;
+  paid_at: string;
+  payment_date: string | null;
+  updated_at: string | null;
+  receipt_path: string | null;
+  notes: string | null;
+}
+
+export interface MonthlyAssociationStat {
+  association: string;
+  total_collected: number;
+  payment_count: number;
+  student_count: number;
+  share_pct: number;
+}
+
+export interface YearlyMonthStat {
+  month: number;
+  total_collected: number;
+  payment_count: number;
+}
+
+export interface MonthlySummaryResponse {
+  year: number;
+  month: number;
+  total_collected: number;
+  payment_count: number;
+  student_count: number;
+  by_association: MonthlyAssociationStat[];
+  yearly_months: YearlyMonthStat[];
+  excluded_opening_balance_count: number;
+  excluded_opening_balance_amount: number;
+  undated_payment_count: number;
+  undated_payment_amount: number;
+  available_years: number[];
+}
+
+export interface MonthlyPaymentLedgerRow {
+  payment_id: string;
+  recipient_id: string;
+  payment_date: string;
+  paid_at: string;
+  amount: number;
+  receipt_path: string | null;
+  notes: string | null;
+  is_opening_balance: boolean;
+  full_name_en: string;
+  full_name_zh: string | null;
+  association: string;
+  total_count: number;
+}
+
+export interface PaymentMutationResult {
+  payment_id: string;
+  recipient_id: string;
+  amount: number;
+  payment_date: string | null;
+  paid_at: string;
+  updated_at: string;
+  receipt_path: string | null;
+  notes: string | null;
+  recipient_total_paid: number;
+  recipient_status: 'active' | 'completed';
+  recipient_updated_at: string;
+}

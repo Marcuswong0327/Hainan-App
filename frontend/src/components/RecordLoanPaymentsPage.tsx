@@ -1,14 +1,22 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../ui/card';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
+import { Badge } from '../ui/badge';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog';
-import { ArrowLeft, Loader2, ExternalLink, Trash2 } from 'lucide-react';
-import type { LoanRecipient } from '../types/studyLoan';
+import { AlertTriangle, ArrowLeft, ExternalLink, Loader2, Pencil, Trash2 } from 'lucide-react';
+import type { LoanPaymentRow, LoanRecipient, PaymentMutationResult } from '../types/studyLoan';
 import { STUDY_LOAN_BUCKET } from '../types/studyLoan';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { validateUploadFile } from '../lib/fileValidation';
+import {
+  deleteLoanPayment,
+  fetchRecipientPayments,
+  isOpeningBalanceNote,
+  recordLoanPayment,
+  updateLoanPayment,
+} from '../lib/loanPaymentsApi';
 
 const MAX_PAYMENT_AMOUNT = 1_000_000;
 const MIN_PAYMENT_DATE = '2000-01-01';
@@ -19,154 +27,71 @@ function todayLocalISO(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
+function formatRecordedDate(iso: string): string {
+  try {
+    return new Date(iso).toLocaleDateString();
+  } catch {
+    return iso;
+  }
+}
+
 interface RecordLoanPaymentsPageProps {
   recipient: LoanRecipient;
   onBack: () => void;
   onTotalsUpdated?: (updated: LoanRecipient) => void;
 }
 
-interface PaymentRow {
-  id: string;
-  amount: number;
-  paid_at: string;
-  payment_date: string | null;
-  receipt_path: string | null;
-}
-
-function displayPaymentDate(p: PaymentRow): string {
-  if (p.payment_date) return p.payment_date;
-  try {
-    return new Date(p.paid_at).toLocaleDateString();
-  } catch {
-    return p.paid_at;
-  }
-}
-
 export function RecordLoanPaymentsPage({ recipient, onBack, onTotalsUpdated }: RecordLoanPaymentsPageProps) {
-  const [currentRecipient, setCurrentRecipient] = useState(recipient);
-  const [payments, setPayments] = useState<PaymentRow[]>([]);
+  const [currentRecipient, setCurrentRecipient] = useState<LoanRecipient>(recipient);
+  const [payments, setPayments] = useState<LoanPaymentRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  // Add payment form state
   const [saving, setSaving] = useState(false);
-  const [deletingPaymentId, setDeletingPaymentId] = useState<string | null>(null);
-  const [pendingDeletePayment, setPendingDeletePayment] = useState<PaymentRow | null>(null);
-  const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [paymentDate, setPaymentDate] = useState('');
   const [amountInput, setAmountInput] = useState('');
   const [receiptFile, setReceiptFile] = useState<File | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const pendingIdempotencyKeyRef = useRef<string | null>(null);
 
-  useEffect(() => {
-    setCurrentRecipient(recipient);
-  }, [recipient]);
+  // Edit payment modal state
+  const [editingPayment, setEditingPayment] = useState<LoanPaymentRow | null>(null);
+  const [editPaymentDate, setEditPaymentDate] = useState('');
+  const [editAmountInput, setEditAmountInput] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
 
-  const loadPayments = async () => {
+  // Delete payment modal state
+  const [deletingPaymentId, setDeletingPaymentId] = useState<string | null>(null);
+  const [pendingDeletePayment, setPendingDeletePayment] = useState<LoanPaymentRow | null>(null);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+
+  const loadPayments = useCallback(async () => {
     try {
       setLoading(true);
       setLoadError(null);
-      if (isSupabaseConfigured() && supabase) {
-        const { data, error } = await supabase
-          .from('study_loan_payments')
-          .select('*')
-          .eq('recipient_id', recipient.id)
-          .order('paid_at', { ascending: false });
-        if (error) {
-          setLoadError(error.message || 'Failed to load payment history.');
-        } else if (data) {
-          const rows = (data as any[]).map((p) => ({
-            id: p.id,
-            amount: p.amount,
-            paid_at: p.paid_at,
-            payment_date: p.payment_date ?? null,
-            receipt_path: p.receipt_path ?? null,
-          }));
-          rows.sort((a, b) => {
-            const da = a.payment_date || a.paid_at?.slice(0, 10) || '';
-            const db = b.payment_date || b.paid_at?.slice(0, 10) || '';
-            return db.localeCompare(da);
-          });
-          setPayments(rows);
-        }
-      } else {
-        const raw = JSON.parse(localStorage.getItem('myHainanLoanPayments') || '[]');
-        const filtered = raw
-          .filter((p: any) => p.recipientId === recipient.id)
-          .sort((a: any, b: any) => {
-            const da = a.paymentDate || a.paidAt || '';
-            const db = b.paymentDate || b.paidAt || '';
-            return db.localeCompare(da);
-          });
-        setPayments(
-          filtered.map((p: any) => ({
-            id: p.id,
-            amount: p.amount,
-            paid_at: p.paidAt,
-            payment_date: p.paymentDate ?? null,
-            receipt_path: null,
-          })),
-        );
-      }
+      const rows = await fetchRecipientPayments(recipient.id);
+      setPayments(rows);
+    } catch (err: unknown) {
+      setLoadError(err instanceof Error ? err.message : 'Failed to load payment history.');
     } finally {
       setLoading(false);
     }
-  };
+  }, [recipient.id]);
 
   useEffect(() => {
     loadPayments();
-  }, [recipient.id]);
+  }, [loadPayments]);
 
-  const syncRecipientTotals = async () => {
-    if (isSupabaseConfigured() && supabase) {
-      const { data: payRows, error: payErr } = await supabase
-        .from('study_loan_payments')
-        .select('amount')
-        .eq('recipient_id', recipient.id);
-      if (payErr) throw payErr;
-      const totalPaid = (payRows || []).reduce((sum, row: any) => sum + (row.amount || 0), 0);
-      const status = totalPaid >= currentRecipient.loan_amount ? 'completed' : 'active';
-      const updatedAt = new Date().toISOString();
-
-      const { error: updErr } = await supabase
-        .from('study_loan_recipients')
-        .update({
-          total_paid: totalPaid,
-          status,
-          updated_at: updatedAt,
-        })
-        .eq('id', recipient.id);
-      if (updErr) throw updErr;
-
-      const updatedRecipient: LoanRecipient = {
-        ...currentRecipient,
-        total_paid: totalPaid,
-        status,
-        updated_at: updatedAt,
-      };
-      setCurrentRecipient(updatedRecipient);
-      onTotalsUpdated?.(updatedRecipient);
-      return updatedRecipient;
-    }
-
-    const paymentsLocal = JSON.parse(localStorage.getItem('myHainanLoanPayments') || '[]');
-    const totalPaid = paymentsLocal
-      .filter((p: any) => p.recipientId === recipient.id)
-      .reduce((sum: number, p: any) => sum + (p.amount || 0), 0);
-
-    const recipients = JSON.parse(localStorage.getItem('myHainanLoanRecipients') || '[]');
-    const idx = recipients.findIndex((r: any) => r.id === recipient.id);
-    if (idx !== -1) {
-      const status = totalPaid >= recipients[idx].loan_amount ? 'completed' : 'active';
-      recipients[idx] = {
-        ...recipients[idx],
-        total_paid: totalPaid,
-        status,
-        updated_at: new Date().toISOString(),
-      };
-      localStorage.setItem('myHainanLoanRecipients', JSON.stringify(recipients));
-      setCurrentRecipient(recipients[idx]);
-      onTotalsUpdated?.(recipients[idx]);
-      return recipients[idx] as LoanRecipient;
-    }
-    return currentRecipient;
+  const applyMutationTotals = (result: PaymentMutationResult) => {
+    const updatedRecipient: LoanRecipient = {
+      ...currentRecipient,
+      total_paid: result.recipient_total_paid,
+      status: result.recipient_status,
+      updated_at: result.recipient_updated_at,
+    };
+    setCurrentRecipient(updatedRecipient);
+    onTotalsUpdated?.(updatedRecipient);
   };
 
   const openReceipt = async (path: string | null) => {
@@ -177,7 +102,7 @@ export function RecordLoanPaymentsPage({ recipient, onBack, onTotalsUpdated }: R
         alert('Unable to open receipt');
         return;
       }
-      window.open(data.signedUrl, '_blank');
+      window.open(data.signedUrl, '_blank', 'noopener,noreferrer');
     } else {
       alert('Receipt stored in Supabase; configure Supabase to view.');
     }
@@ -221,63 +146,122 @@ export function RecordLoanPaymentsPage({ recipient, onBack, onTotalsUpdated }: R
     ) {
       return;
     }
-    let paymentSaved = false;
+
+    if (!pendingIdempotencyKeyRef.current) {
+      pendingIdempotencyKeyRef.current = crypto.randomUUID();
+    }
+    const idempotencyKey = pendingIdempotencyKeyRef.current;
+
+    let uploadedReceiptPath: string | null = null;
     try {
       setSaving(true);
-      let receiptPath: string | null = null;
-      if (isSupabaseConfigured() && supabase) {
-        if (receiptFile) {
-          const safeExt = receiptFile.name.split('.').pop() || 'bin';
-          const path = `recipients/${recipient.id}/payments/${paymentDate}-${Date.now()}.${safeExt}`;
-          const { error: uploadError } = await supabase.storage.from(STUDY_LOAN_BUCKET).upload(path, receiptFile, {
-            upsert: true,
-          });
-          if (uploadError) throw uploadError;
-          receiptPath = path;
-        }
-        const { error: payError } = await supabase.from('study_loan_payments').insert({
-          recipient_id: recipient.id,
-          amount,
-          payment_date: paymentDate,
-          paid_at: new Date().toISOString(),
-          payment_month: null,
-          receipt_path: receiptPath,
+      // External Storage upload runs strictly outside the Postgres transaction
+      if (isSupabaseConfigured() && supabase && receiptFile) {
+        const safeExt = receiptFile.name.split('.').pop() || 'bin';
+        const path = `recipients/${recipient.id}/payments/${paymentDate}-${Date.now()}.${safeExt}`;
+        const { error: uploadError } = await supabase.storage.from(STUDY_LOAN_BUCKET).upload(path, receiptFile, {
+          upsert: true,
         });
-        if (payError) {
-          // Don't leave an orphaned receipt in storage when the row insert failed.
-          if (receiptPath) {
-            await supabase.storage.from(STUDY_LOAN_BUCKET).remove([receiptPath]);
-          }
-          throw payError;
-        }
-      } else {
-        const paymentsLocal = JSON.parse(localStorage.getItem('myHainanLoanPayments') || '[]');
-        paymentsLocal.push({
-          id: crypto.randomUUID(),
-          recipientId: recipient.id,
-          amount,
-          paymentDate,
-          paidAt: new Date().toISOString(),
-          receiptName: receiptFile?.name || '',
-        });
-        localStorage.setItem('myHainanLoanPayments', JSON.stringify(paymentsLocal));
+        if (uploadError) throw uploadError;
+        uploadedReceiptPath = path;
       }
-      paymentSaved = true;
+
+      const result = await recordLoanPayment({
+        recipientId: recipient.id,
+        amount,
+        paymentDate,
+        receiptPath: uploadedReceiptPath,
+        notes: null,
+        idempotencyKey,
+      });
+
+      pendingIdempotencyKeyRef.current = null;
       setPaymentDate('');
       setAmountInput('');
       setReceiptFile(null);
-      await syncRecipientTotals();
+      applyMutationTotals(result);
       await loadPayments();
-    } catch (e: any) {
-      if (paymentSaved) {
-        alert(
-          `Payment was saved, but totals could not be refreshed: ${e?.message || 'Unknown error'}. Reload the page to see updated numbers.`,
-        );
-      } else {
-        alert(e?.message || 'Failed to record payment.');
+    } catch (err: unknown) {
+      // Compensating cleanup if DB RPC failed after receipt upload
+      if (uploadedReceiptPath && isSupabaseConfigured() && supabase) {
+        await supabase.storage.from(STUDY_LOAN_BUCKET).remove([uploadedReceiptPath]).catch(() => {});
       }
+      alert(err instanceof Error ? err.message : 'Failed to record payment.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const openEditPaymentDialog = (payment: LoanPaymentRow) => {
+    setEditingPayment(payment);
+    setEditPaymentDate(payment.payment_date ?? '');
+    setEditAmountInput(String(payment.amount));
+    setEditError(null);
+  };
+
+  const closeEditPaymentDialog = () => {
+    if (savingEdit) return;
+    setEditingPayment(null);
+    setEditPaymentDate('');
+    setEditAmountInput('');
+    setEditError(null);
+  };
+
+  const handleSaveEditedPayment = async () => {
+    if (!editingPayment) return;
+    setEditError(null);
+
+    if (!editPaymentDate.trim()) {
+      setEditError('Please select a payment date.');
+      return;
+    }
+    if (editPaymentDate > todayLocalISO()) {
+      setEditError('Payment date cannot be in the future.');
+      return;
+    }
+    if (editPaymentDate < MIN_PAYMENT_DATE) {
+      setEditError(`Payment date cannot be earlier than ${MIN_PAYMENT_DATE}.`);
+      return;
+    }
+    const nextAmount = Number(editAmountInput.trim());
+    if (!editAmountInput.trim() || !Number.isInteger(nextAmount) || nextAmount <= 0) {
+      setEditError('Enter a valid payment amount in whole Ringgit (e.g. 200).');
+      return;
+    }
+    if (nextAmount > MAX_PAYMENT_AMOUNT) {
+      setEditError(`Payment amount cannot exceed RM ${MAX_PAYMENT_AMOUNT.toLocaleString()}.`);
+      return;
+    }
+
+    const projectedTotalPaid = Math.max(0, currentRecipient.total_paid - editingPayment.amount + nextAmount);
+    if (
+      projectedTotalPaid > currentRecipient.loan_amount &&
+      projectedTotalPaid > currentRecipient.total_paid &&
+      !window.confirm(
+        `Updating this payment to RM ${nextAmount.toLocaleString()} will bring total paid (RM ${projectedTotalPaid.toLocaleString()}) above the loan amount (RM ${currentRecipient.loan_amount.toLocaleString()}). Save anyway?`,
+      )
+    ) {
+      return;
+    }
+
+    try {
+      setSavingEdit(true);
+      const result = await updateLoanPayment({
+        paymentId: editingPayment.id,
+        paymentDate: editPaymentDate,
+        amount: nextAmount,
+      });
+      applyMutationTotals(result);
+      setEditingPayment(null);
+      setEditPaymentDate('');
+      setEditAmountInput('');
+      setEditError(null);
+      await loadPayments();
+    } catch (err: unknown) {
+      // Keep dialog open on error so edited inputs are preserved
+      setEditError(err instanceof Error ? err.message : 'Failed to update payment.');
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -289,34 +273,21 @@ export function RecordLoanPaymentsPage({ recipient, onBack, onTotalsUpdated }: R
       return;
     }
 
-    let paymentDeleted = false;
     try {
       setDeletingPaymentId(payment.id);
-      if (isSupabaseConfigured() && supabase) {
-        const { error: delErr } = await supabase.from('study_loan_payments').delete().eq('id', payment.id);
-        if (delErr) throw delErr;
-        if (payment.receipt_path) {
-          await supabase.storage.from(STUDY_LOAN_BUCKET).remove([payment.receipt_path]);
-        }
-      } else {
-        const raw = JSON.parse(localStorage.getItem('myHainanLoanPayments') || '[]');
-        const filtered = raw.filter((p: any) => p.id !== payment.id);
-        localStorage.setItem('myHainanLoanPayments', JSON.stringify(filtered));
+      const result = await deleteLoanPayment(payment.id);
+
+      // Remove Storage receipt AFTER the DB transaction commits (best-effort)
+      if (result.receipt_path && isSupabaseConfigured() && supabase) {
+        await supabase.storage.from(STUDY_LOAN_BUCKET).remove([result.receipt_path]).catch(() => {});
       }
-      paymentDeleted = true;
 
       setPendingDeletePayment(null);
       setDeleteConfirmText('');
-      await syncRecipientTotals();
+      applyMutationTotals(result);
       await loadPayments();
-    } catch (e: any) {
-      if (paymentDeleted) {
-        alert(
-          `Payment was deleted, but totals could not be refreshed: ${e?.message || 'Unknown error'}. Reload the page to see updated numbers.`,
-        );
-      } else {
-        alert(e?.message || 'Failed to delete payment.');
-      }
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : 'Failed to delete payment.');
     } finally {
       setDeletingPaymentId(null);
     }
@@ -337,6 +308,8 @@ export function RecordLoanPaymentsPage({ recipient, onBack, onTotalsUpdated }: R
     }
     return Object.entries(map).sort(([a], [b]) => b.localeCompare(a));
   }, [payments]);
+
+  const undatedCount = useMemo(() => payments.filter((p) => !p.payment_date).length, [payments]);
 
   const titleName = [recipient.full_name_en, recipient.full_name_zh?.trim()].filter(Boolean).join(' · ');
 
@@ -366,15 +339,15 @@ export function RecordLoanPaymentsPage({ recipient, onBack, onTotalsUpdated }: R
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
               <div className="border rounded-lg p-3 bg-blue-50">
                 <p className="text-xs text-gray-500">Total loan</p>
-                <p className="text-lg font-semibold text-blue-700">RM {totalLoaned.toLocaleString()}</p>
+                <p className="text-lg font-semibold text-blue-700 tabular-nums">RM {totalLoaned.toLocaleString()}</p>
               </div>
               <div className="border rounded-lg p-3 bg-green-50">
                 <p className="text-xs text-gray-500">Total paid</p>
-                <p className="text-lg font-semibold text-green-700">RM {totalPaid.toLocaleString()}</p>
+                <p className="text-lg font-semibold text-green-700 tabular-nums">RM {totalPaid.toLocaleString()}</p>
               </div>
               <div className="border rounded-lg p-3 bg-amber-50">
                 <p className="text-xs text-gray-500">Remaining</p>
-                <p className="text-lg font-semibold text-amber-700">RM {remaining.toLocaleString()}</p>
+                <p className="text-lg font-semibold text-amber-700 tabular-nums">RM {remaining.toLocaleString()}</p>
               </div>
             </div>
             <div className="space-y-1">
@@ -398,27 +371,36 @@ export function RecordLoanPaymentsPage({ recipient, onBack, onTotalsUpdated }: R
           </CardHeader>
           <CardContent className="space-y-4">
             <p className="text-sm text-gray-600">
-              Enter when the student paid, the amount, and optionally upload a receipt. There is no fixed calendar slot—use the actual payment date.
+              Enter when the student paid, the amount, and optionally upload a receipt. Dated payments are automatically
+              included in the Monthly Summary under Loan portfolio analytics.
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div className="space-y-2">
-                <Label>Payment date *</Label>
+                <Label htmlFor="new-payment-date">Payment date *</Label>
                 <Input
+                  id="new-payment-date"
                   type="date"
                   min={MIN_PAYMENT_DATE}
                   max={todayLocalISO()}
                   value={paymentDate}
-                  onChange={(e) => setPaymentDate(e.target.value)}
+                  onChange={(e) => {
+                    pendingIdempotencyKeyRef.current = null;
+                    setPaymentDate(e.target.value);
+                  }}
                 />
               </div>
               <div className="space-y-2">
-                <Label>Amount (RM) *</Label>
+                <Label htmlFor="new-payment-amount">Amount (RM) *</Label>
                 <Input
+                  id="new-payment-amount"
                   type="number"
                   min="1"
                   step="1"
                   value={amountInput}
-                  onChange={(e) => setAmountInput(e.target.value)}
+                  onChange={(e) => {
+                    pendingIdempotencyKeyRef.current = null;
+                    setAmountInput(e.target.value);
+                  }}
                   placeholder="e.g. 200"
                 />
               </div>
@@ -469,7 +451,17 @@ export function RecordLoanPaymentsPage({ recipient, onBack, onTotalsUpdated }: R
           <CardHeader>
             <CardTitle className="text-base">Payment history</CardTitle>
           </CardHeader>
-          <CardContent className="space-y-2">
+          <CardContent className="space-y-3">
+            {undatedCount > 0 && (
+              <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+                <span>
+                  {undatedCount} payment {undatedCount === 1 ? 'record is' : 'records are'} missing a payment date and
+                  won&apos;t appear in Monthly Summary stats. Click <strong>Edit</strong> to backfill the date.
+                </span>
+              </div>
+            )}
+
             {loading ? (
               <div className="flex items-center justify-center py-8 text-gray-500 text-sm">
                 <Loader2 className="w-4 h-4 mr-2 animate-spin" />
@@ -486,41 +478,75 @@ export function RecordLoanPaymentsPage({ recipient, onBack, onTotalsUpdated }: R
               <p className="text-gray-500 text-sm">No payments recorded yet.</p>
             ) : (
               <ul className="space-y-2">
-                {payments.map((p) => (
-                  <li
-                    key={p.id}
-                    className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border rounded-lg px-3 py-3 text-sm"
-                  >
-                    <div>
-                      <span className="font-medium">RM {p.amount.toLocaleString()}</span>
-                      <span className="text-gray-600">
-                        {' '}
-                        · Paid on {displayPaymentDate(p)}
-                      </span>
-                    </div>
-                    <div className="flex gap-2">
-                      {p.receipt_path && (
-                        <Button type="button" size="sm" variant="outline" onClick={() => openReceipt(p.receipt_path)}>
-                          <ExternalLink className="w-3 h-3 mr-1" />
-                          View receipt
+                {payments.map((p) => {
+                  const isOpeningBalance = isOpeningBalanceNote(p.notes);
+                  return (
+                    <li
+                      key={p.id}
+                      className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border rounded-lg px-3 py-3 text-sm"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium tabular-nums">RM {p.amount.toLocaleString()}</span>
+                          {p.payment_date ? (
+                            <span className="text-gray-600 tabular-nums">· Paid on {p.payment_date}</span>
+                          ) : (
+                            <span className="text-gray-500">· Recorded {formatRecordedDate(p.paid_at)}</span>
+                          )}
+                          {isOpeningBalance && (
+                            <Badge
+                              variant="outline"
+                              className="text-[11px] font-normal bg-slate-100 text-slate-700 border-slate-300"
+                            >
+                              Opening balance
+                            </Badge>
+                          )}
+                        </div>
+                        {!p.payment_date && (
+                          <div>
+                            <Badge
+                              variant="outline"
+                              className="text-[11px] font-normal bg-amber-50 text-amber-900 border-amber-300 gap-1"
+                            >
+                              <AlertTriangle className="w-3 h-3" />
+                              No payment date — excluded from monthly stats
+                            </Badge>
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {p.receipt_path && (
+                          <Button type="button" size="sm" variant="outline" onClick={() => openReceipt(p.receipt_path)}>
+                            <ExternalLink className="w-3 h-3 mr-1" />
+                            View receipt
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => openEditPaymentDialog(p)}
+                        >
+                          <Pencil className="w-3 h-3 mr-1" />
+                          Edit
                         </Button>
-                      )}
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="text-red-700 border-red-200 hover:bg-red-50"
-                        onClick={() => {
-                          setPendingDeletePayment(p);
-                          setDeleteConfirmText('');
-                        }}
-                      >
-                        <Trash2 className="w-3 h-3 mr-1" />
-                        Delete
-                      </Button>
-                    </div>
-                  </li>
-                ))}
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="text-red-700 border-red-200 hover:bg-red-50"
+                          onClick={() => {
+                            setPendingDeletePayment(p);
+                            setDeleteConfirmText('');
+                          }}
+                        >
+                          <Trash2 className="w-3 h-3 mr-1" />
+                          Delete
+                        </Button>
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </CardContent>
@@ -535,7 +561,7 @@ export function RecordLoanPaymentsPage({ recipient, onBack, onTotalsUpdated }: R
               {yearlyTotals.map(([year, total]) => (
                 <div key={year} className="flex items-center justify-between border-b last:border-b-0 pb-2">
                   <span>{year}</span>
-                  <span className="font-semibold">RM {total.toLocaleString()}</span>
+                  <span className="font-semibold tabular-nums">RM {total.toLocaleString()}</span>
                 </div>
               ))}
             </CardContent>
@@ -543,6 +569,77 @@ export function RecordLoanPaymentsPage({ recipient, onBack, onTotalsUpdated }: R
         )}
       </div>
 
+      {/* Edit payment dialog */}
+      <Dialog
+        open={!!editingPayment}
+        onOpenChange={(open) => {
+          if (!open) closeEditPaymentDialog();
+        }}
+      >
+        <DialogContent className="bg-white text-black border-gray-300">
+          <DialogHeader>
+            <DialogTitle className="text-black">Edit payment record</DialogTitle>
+            <DialogDescription className="text-gray-700">
+              Update the payment date or amount. Any attached receipt is preserved, and the student&apos;s totals will
+              recalculate automatically.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 py-1">
+            {editError && (
+              <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+                {editError}
+              </div>
+            )}
+            <div className="space-y-2">
+              <Label htmlFor="edit-payment-date" className="text-black">
+                Payment date *
+              </Label>
+              <Input
+                id="edit-payment-date"
+                type="date"
+                min={MIN_PAYMENT_DATE}
+                max={todayLocalISO()}
+                value={editPaymentDate}
+                onChange={(e) => setEditPaymentDate(e.target.value)}
+                className="bg-white text-black border-gray-400"
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="edit-payment-amount" className="text-black">
+                Amount (RM) *
+              </Label>
+              <Input
+                id="edit-payment-amount"
+                type="number"
+                min="1"
+                step="1"
+                value={editAmountInput}
+                onChange={(e) => setEditAmountInput(e.target.value)}
+                className="bg-white text-black border-gray-400"
+              />
+            </div>
+          </div>
+
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={closeEditPaymentDialog} disabled={savingEdit}>
+              Cancel
+            </Button>
+            <Button type="button" onClick={handleSaveEditedPayment} disabled={savingEdit}>
+              {savingEdit ? (
+                <>
+                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                  Saving...
+                </>
+              ) : (
+                'Save changes'
+              )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete payment confirmation dialog */}
       <Dialog
         open={!!pendingDeletePayment}
         onOpenChange={(open) => {

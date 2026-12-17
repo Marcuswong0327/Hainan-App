@@ -10,7 +10,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog';
 import { Checkbox } from '../ui/checkbox';
-import { CheckCircle, XCircle, FileText, Building2, Download, HeartHandshake, Eye, FileDown, CreditCard, ExternalLink, UserPlus, DollarSign, Trash2, Loader2, Users, GraduationCap, Pencil } from 'lucide-react';
+import { CheckCircle, XCircle, FileText, Building2, Download, HeartHandshake, Eye, FileDown, CreditCard, ExternalLink, UserPlus, DollarSign, Trash2, Loader2, Users, GraduationCap, Pencil, Search } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import type { StudyLoanApplication, StudyLoanApplicationSource, StudyLoanPaperFormData, LoanRecipient, LoanRecipientCore, GuarantorInsert, GuarantorRow } from '../types/studyLoan';
@@ -18,7 +18,8 @@ import { STUDY_LOAN_BUCKET, MANUAL_STUDY_LOAN_USER_ID } from '../types/studyLoan
 import { AddLoanRecipientPage } from './AddLoanRecipientPage';
 import { AddStudyLoanApplicationPage } from './AddStudyLoanApplicationPage';
 import { RecordLoanPaymentsPage } from './RecordLoanPaymentsPage';
-import { LoanRecipientsStatsPage } from './LoanRecipientsStatsPage';
+import { LoanRecipientsStatsPage, type AnalyticsViewMode } from './LoanRecipientsStatsPage';
+import { RecipientSearchDialog } from './RecipientSearchDialog';
 import { formatMalaysiaMobileDash, isValidMalaysiaMobileDash } from '../lib/malaysiaPhone';
 import { validateUploadFile } from '../lib/fileValidation';
 import { mapLoanRecipientRow } from '../lib/mapLoanRecipient';
@@ -246,6 +247,11 @@ export function SuperAdminDashboard() {
   const [savingNotificationSchedule, setSavingNotificationSchedule] = useState(false);
   const [lastSendNowAt, setLastSendNowAt] = useState<number>(0);
   const [showLoanStats, setShowLoanStats] = useState(false);
+  const [statsViewMode, setStatsViewMode] = useState<AnalyticsViewMode>('overall');
+  const [statsRefreshKey, setStatsRefreshKey] = useState(0);
+  const [paymentsReturnTarget, setPaymentsReturnTarget] = useState<'recipients' | 'stats'>('recipients');
+  const [recipientSearchOpen, setRecipientSearchOpen] = useState(false);
+  const [recipientSearchQuery, setRecipientSearchQuery] = useState('');
 
   // New Association Form
   const [newAssociation, setNewAssociation] = useState({
@@ -1202,14 +1208,21 @@ export function SuperAdminDashboard() {
   if (recordPaymentsRecipient) {
     return (
       <RecordLoanPaymentsPage
+        key={recordPaymentsRecipient.id}
         recipient={recordPaymentsRecipient}
         onBack={() => {
           setRecordPaymentsRecipient(null);
-          setActiveTab('recipients');
+          if (paymentsReturnTarget === 'stats') {
+            setShowLoanStats(true);
+            setStatsRefreshKey((k) => k + 1);
+          } else {
+            setActiveTab('recipients');
+          }
           fetchLoanRecipients();
         }}
         onTotalsUpdated={(updated) => {
           setLoanRecipients((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+          setStatsRefreshKey((k) => k + 1);
         }}
       />
     );
@@ -1219,6 +1232,14 @@ export function SuperAdminDashboard() {
     return (
       <LoanRecipientsStatsPage
         recipients={loanRecipients}
+        initialMode={statsViewMode}
+        onModeChange={setStatsViewMode}
+        refreshKey={statsRefreshKey}
+        onOpenRecipientPayments={(recipient) => {
+          setPaymentsReturnTarget('stats');
+          setShowLoanStats(false);
+          setRecordPaymentsRecipient(recipient);
+        }}
         onBack={() => {
           setShowLoanStats(false);
           setActiveTab('recipients');
@@ -1676,6 +1697,34 @@ export function SuperAdminDashboard() {
                 <div className="rounded-md border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">
                   Starting July 2025, study-loan amounts were revised: Degree and TVET/Vocational increased from RM 3,000 to RM 4,000, and Master/PhD increased from RM 5,000 to RM 6,000.
                 </div>
+                {loanRecipients.length > 0 && (
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <div className="relative flex-1">
+                      <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <Input
+                        aria-label="Search loan recipients"
+                        value={recipientSearchQuery}
+                        onFocus={() => setRecipientSearchOpen(true)}
+                        onClick={() => setRecipientSearchOpen(true)}
+                        onChange={(e) => {
+                          setRecipientSearchQuery(e.target.value);
+                          setRecipientSearchOpen(true);
+                        }}
+                        placeholder="Search by name, phone number, association, or university..."
+                        className="pl-9 bg-white"
+                      />
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => setRecipientSearchOpen(true)}
+                      className="bg-white border border-black text-black hover:bg-gray-50 rounded-md shadow-none shrink-0"
+                    >
+                      <Search className="w-4 h-4 mr-2" />
+                      Search
+                    </Button>
+                  </div>
+                )}
                 {loanRecipients.length === 0 ? (
                   <div className="text-center py-12 text-gray-500">
                     <DollarSign className="w-12 h-12 mx-auto mb-3 text-gray-400" />
@@ -1776,6 +1825,7 @@ export function SuperAdminDashboard() {
                                   size="sm"
                                   variant="outline"
                                   onClick={() => {
+                                    setPaymentsReturnTarget('recipients');
                                     setRecordPaymentsRecipient(r);
                                   }}
                                 >
@@ -3408,6 +3458,24 @@ export function SuperAdminDashboard() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <RecipientSearchDialog
+        open={recipientSearchOpen}
+        onOpenChange={setRecipientSearchOpen}
+        recipients={loanRecipients}
+        query={recipientSearchQuery}
+        onQueryChange={setRecipientSearchQuery}
+        onSelectViewEdit={(r) => {
+          setSelectedRecipientForDetails(r);
+          setEditRecipient({
+            ...r,
+            guarantor: r.guarantor ?? emptyGuarantorRow(r.id),
+          });
+        }}
+        onSelectPayments={(r) => {
+          setPaymentsReturnTarget('recipients');
+          setRecordPaymentsRecipient(r);
+        }}
+      />
     </div>
   );
 }
