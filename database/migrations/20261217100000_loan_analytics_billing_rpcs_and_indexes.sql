@@ -10,6 +10,9 @@ ALTER TABLE public.study_loan_payments
   ADD COLUMN IF NOT EXISTS payment_date DATE;
 
 ALTER TABLE public.study_loan_payments
+  ADD COLUMN IF NOT EXISTS notes TEXT;
+
+ALTER TABLE public.study_loan_payments
   ADD COLUMN IF NOT EXISTS idempotency_key TEXT;
 
 ALTER TABLE public.study_loan_payments
@@ -766,19 +769,24 @@ END;
 $$;
 
 -- -----------------------------------------------------------------------------
--- 9) Execute grants (authenticated only; role verified inside every function)
+-- 9) Execute grants (authenticated & service_role; super_admin verified inside)
 -- -----------------------------------------------------------------------------
+GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+
 REVOKE ALL ON FUNCTION public.record_loan_payment(UUID, INTEGER, DATE, TEXT, TEXT, TEXT) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.record_loan_payment(UUID, INTEGER, DATE, TEXT, TEXT, TEXT) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.record_loan_payment(UUID, INTEGER, DATE, TEXT, TEXT, TEXT) TO authenticated, service_role;
 
 REVOKE ALL ON FUNCTION public.update_loan_payment(UUID, DATE, INTEGER) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.update_loan_payment(UUID, DATE, INTEGER) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.update_loan_payment(UUID, DATE, INTEGER) TO authenticated, service_role;
 
 REVOKE ALL ON FUNCTION public.delete_loan_payment(UUID) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.delete_loan_payment(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.delete_loan_payment(UUID) TO authenticated, service_role;
 
 REVOKE ALL ON FUNCTION public.get_monthly_loan_payment_summary(INTEGER, INTEGER, TEXT, BOOLEAN) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.get_monthly_loan_payment_summary(INTEGER, INTEGER, TEXT, BOOLEAN) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.get_monthly_loan_payment_summary(INTEGER, INTEGER, TEXT, BOOLEAN) TO authenticated, service_role;
 
 REVOKE ALL ON FUNCTION public.get_monthly_loan_payments(INTEGER, INTEGER, TEXT, BOOLEAN, INTEGER, INTEGER) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.get_monthly_loan_payments(INTEGER, INTEGER, TEXT, BOOLEAN, INTEGER, INTEGER) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.get_monthly_loan_payments(INTEGER, INTEGER, TEXT, BOOLEAN, INTEGER, INTEGER) TO authenticated, service_role;
+
+-- Refresh PostgREST schema cache immediately so RPCs and new columns are visible
+NOTIFY pgrst, 'reload schema';
